@@ -6,6 +6,7 @@
  *   B: Activity Description
  *   C: Predecessor (dash/blank for none, comma-separated IDs for multiple)
  *   D: Duration
+ *   E: Planned Cost
  *
  * Scheduling output:
  *   A-D: copied WBS details
@@ -328,20 +329,27 @@ function runWithScheduleGenerationLock_(callback, options) {
 function generateScheduleForWbsSheet_(ss, wbs) {
   const sched = getOrCreateSchedulingSheet_(ss, wbs);
   const pert = getOrCreatePertSheet_(ss, wbs);
+  ensureSheetSize_(wbs, 2, 5);
+  const wbsHeaders = wbs.getRange(1, 4, 1, 2).getValues()[0];
+  if (/^DURATIONS?$/.test(canonicalizeHeader_(wbsHeaders[0])) && wbsHeaders[1] === '') {
+    wbs.getRange(1, 5).setValue('Cost');
+  }
   const lastRow = wbs.getLastRow();
 
   if (lastRow < 2) {
     clearSchedule_(sched);
     clearPertDiagram_(pert);
+    clearExistingSCurve_(ss, wbs);
     return;
   }
 
-  const rows = wbs.getRange(2, 1, lastRow - 1, 4).getValues();
+  const rows = wbs.getRange(2, 1, lastRow - 1, 5).getValues();
   const activities = parseAndValidateWbs_(rows, wbs.getName());
 
   if (activities.length === 0) {
     clearSchedule_(sched);
     clearPertDiagram_(pert);
+    clearExistingSCurve_(ss, wbs);
     return;
   }
 
@@ -349,6 +357,7 @@ function generateScheduleForWbsSheet_(ss, wbs) {
 
   renderSchedule_(sched, scheduleModel.schedule);
   renderPertDiagram_(pert, scheduleModel.schedule);
+  renderSCurve_(getOrCreateSCurveSheet_(ss, wbs), scheduleModel.schedule);
 }
 
 function getWbsSheets_(ss) {
@@ -514,6 +523,8 @@ function parseAndValidateWbs_(rows, wbsSheetName) {
     const name = String(row[1] || '').trim();
     const predecessors = parsePredecessors_(row[2]);
     const duration = Number(row[3]);
+    const cost = row[4] === '' || row[4] == null ? 0 : Number(row[4]);
+    if (!Number.isFinite(cost) || cost < 0) errors.push(`${wbsSheetName} row ${sheetRow}: Cost must be a nonnegative number.`);
 
     if (!id) errors.push(`${wbsSheetName} row ${sheetRow}: missing Activity ID.`);
     if (id && idSet.has(canonicalId)) errors.push(`${wbsSheetName} row ${sheetRow}: duplicate Activity ID "${id}".`);
@@ -526,7 +537,7 @@ function parseAndValidateWbs_(rows, wbsSheetName) {
       idSet.add(canonicalId);
       if (!idByCanonicalId.has(canonicalId)) idByCanonicalId.set(canonicalId, id);
     }
-    activities.push({ id, name, predecessors, duration, sourceRow: sheetRow });
+    activities.push({ id, name, predecessors, duration, cost, sourceRow: sheetRow });
   });
 
   activities.forEach(activity => {
@@ -673,6 +684,7 @@ function computeSchedule_(orderedActivities) {
       name: activity.name,
       predecessors: activity.predecessors,
       duration: activity.duration,
+      cost: activity.cost || 0,
       earlyStart,
       earlyFinish,
       lateStart: null,
@@ -3752,4 +3764,100 @@ function numberToAlphabeticId_(number, formatSource) {
   }
 
   return formatSource === formatSource.toLowerCase() ? id.toLowerCase() : id;
+}
+
+
+// Each WBS has its own generated S-Curve sheet.
+function getOrCreateSCurveSheet_(ss, wbs) {
+  const key = 'sCurveSheetIdForWbs_' + wbs.getSheetId();
+  const properties = PropertiesService.getDocumentProperties();
+  const savedId = properties.getProperty(key);
+  const saved = savedId ? ss.getSheetById(Number(savedId)) : null;
+  if (saved && saved.getSheetId() !== wbs.getSheetId() && !isWbsSheetName_(saved.getName())) return saved;
+
+  WBS_SHEET_NAME_REPLACEMENT_PATTERN.lastIndex = 0;
+  const base = truncateSheetName_(wbs.getName().replace(WBS_SHEET_NAME_REPLACEMENT_PATTERN, 'S-Curve'));
+  let name = base;
+  let suffix = 2;
+  while (ss.getSheetByName(name)) {
+    const ending = ' ' + suffix++;
+    name = base.slice(0, MAX_SHEET_NAME_LENGTH - ending.length) + ending;
+  }
+  const sheet = ss.insertSheet(name, wbs.getIndex() + 1);
+  properties.setProperty(key, String(sheet.getSheetId()));
+  return sheet;
+}
+
+function clearExistingSCurve_(ss, wbs) {
+  const key = 'sCurveSheetIdForWbs_' + wbs.getSheetId();
+  const id = PropertiesService.getDocumentProperties().getProperty(key);
+  const sheet = id ? ss.getSheetById(Number(id)) : null;
+  if (!sheet || sheet.getSheetId() === wbs.getSheetId() || isWbsSheetName_(sheet.getName())) return;
+  sheet.getCharts().forEach(chart => sheet.removeChart(chart));
+  clearSheet_(sheet);
+}
+
+function renderSCurve_(sheet, schedule) {
+  sheet.getCharts().forEach(chart => sheet.removeChart(chart));
+  clearSheet_(sheet);
+  if (!schedule.length) return;
+
+  const days = Math.ceil(Math.max(...schedule.map(activity => activity.earlyFinish)));
+  const firstRow = 4;
+  const firstDayColumn = 7;
+  const summaryRow = firstRow + schedule.length + 3;
+  ensureSheetSize_(sheet, summaryRow + days + 20, Math.max(firstDayColumn + days, 12));
+
+  sheet.getRange(1, 1).setValue('Planned Cost S-Curve');
+  sheet.getRange(2, 1).setValue('Cost is distributed evenly over each activity duration.');
+  const headers = ['Activity ID', 'Description', 'Duration', 'Planned Cost', 'Early Start', 'Early Finish'];
+  for (let day = 1; day <= days; day++) headers.push(day);
+  sheet.getRange(3, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+
+  const values = schedule.map(activity => {
+    const row = [activity.id, activity.name, activity.duration, activity.cost, activity.earlyStart, activity.earlyFinish];
+    for (let day = 1; day <= days; day++) row.push('');
+    return row;
+  });
+  sheet.getRange(firstRow, 1, values.length, headers.length).setValues(values);
+  sheet.getRange(firstRow, 4, values.length, 1).setNumberFormat('#,##0.00');
+  const bars = schedule.map(activity => Array.from({ length: days }, (_, index) => {
+    const day = index + 1;
+    return day > activity.earlyStart - 1 && day - 1 < activity.earlyFinish ? '#4CAF50' : null;
+  }));
+  sheet.getRange(firstRow, firstDayColumn, schedule.length, days).setBackgrounds(bars);
+
+  const total = schedule.reduce((sum, activity) => sum + activity.cost, 0);
+  let cumulative = 0;
+  const progress = [[0, 0, 0, 0]];
+  for (let day = 1; day <= days; day++) {
+    const daily = schedule.reduce((sum, activity) => {
+      const start = activity.earlyStart - 1;
+      const end = start + activity.duration;
+      const overlap = Math.max(0, Math.min(day, end) - Math.max(day - 1, start));
+      return sum + activity.cost * overlap / activity.duration;
+    }, 0);
+    cumulative += daily;
+    progress.push([day, daily, cumulative, total ? cumulative / total : 0]);
+  }
+  sheet.getRange(summaryRow, 1, 1, 4)
+    .setValues([['Day', 'Daily Planned Cost', 'Cumulative Cost', 'Cumulative %']]).setFontWeight('bold');
+  sheet.getRange(summaryRow + 1, 1, progress.length, 4).setValues(progress);
+  sheet.getRange(summaryRow + 1, 2, progress.length, 2).setNumberFormat('#,##0.00');
+  sheet.getRange(summaryRow + 1, 4, progress.length, 1).setNumberFormat('0.00%');
+
+  const chart = sheet.newChart()
+    .setChartType(Charts.ChartType.LINE)
+    .addRange(sheet.getRange(summaryRow, 1, progress.length + 1, 1))
+    .addRange(sheet.getRange(summaryRow, 4, progress.length + 1, 1))
+    .setNumHeaders(1)
+    .setOption('title', 'Cumulative Planned Cost (%)')
+    .setOption('hAxis', { title: 'Day' })
+    .setOption('vAxis', { title: 'Cumulative cost', format: 'percent', viewWindow: { min: 0, max: 1 } })
+    .setPosition(summaryRow, 6, 0, 0)
+    .build();
+  sheet.insertChart(chart);
+  sheet.setFrozenRows(3);
+  sheet.autoResizeColumns(1, 6);
+  sheet.setColumnWidths(firstDayColumn, days, 28);
 }
