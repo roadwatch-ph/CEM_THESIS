@@ -944,7 +944,8 @@ function optimizePertNodePlacement_(schedule, positions) {
 
   let bestScore = scorePertNodePlacement_(schedule, positions);
   let evaluations = 0;
-  const maxEvaluations = 250;
+  const edgeCount = schedule.reduce((count, activity) => count + activity.successors.length, 0);
+  const maxEvaluations = schedule.length <= 24 && edgeCount <= 32 ? 40 : 250;
   for (let pass = 0; pass < 4 && evaluations < maxEvaluations; pass++) {
     let improved = false;
     columns.forEach(column => {
@@ -973,6 +974,45 @@ function optimizePertNodePlacement_(schedule, positions) {
 }
 
 function scorePertNodePlacement_(schedule, positions) {
+  const edgeCount = schedule.reduce((count, activity) => count + activity.successors.length, 0);
+  if (schedule.length > 24 || edgeCount > 32) return scorePertDirectPlacement_(schedule, positions);
+
+  const routes = buildPertArrowRoutes_(schedule, { positions })
+    .map(route => {
+      const drawn = getPertDrawnArrowRoute_(route, positions);
+      return drawn ? { sourceId: route.sourceId, targetId: route.targetId, points: drawn.points } : null;
+    })
+    .filter(route => route);
+  let blocked = 0;
+  let crossings = 0;
+  let cost = 0;
+  routes.forEach(route => {
+    cost += getPertPixelRouteLength_(route.points) +
+      getPertPixelRouteBendCount_(route.points) * PERT_ARROW_ROUTE_BEND_PENALTY_PX;
+    for (let index = 1; index < route.points.length; index++) {
+      if (findPertNodeBlockingDirectArrow_(positions, route.sourceId, route.targetId,
+        route.points[index - 1], route.points[index])) blocked++;
+    }
+  });
+  for (let firstIndex = 0; firstIndex < routes.length; firstIndex++) {
+    for (let secondIndex = firstIndex + 1; secondIndex < routes.length; secondIndex++) {
+      const first = routes[firstIndex];
+      const second = routes[secondIndex];
+      if (doPertArrowSegmentsShareEndpoint_(first, second)) continue;
+      let intersects = false;
+      for (let a = 1; a < first.points.length && !intersects; a++) {
+        for (let b = 1; b < second.points.length && !intersects; b++) {
+          intersects = doPertLineSegmentsIntersect_(first.points[a - 1], first.points[a],
+            second.points[b - 1], second.points[b]);
+        }
+      }
+      if (intersects) crossings++;
+    }
+  }
+  return blocked * 100000000 + crossings * 100000 + cost;
+}
+
+function scorePertDirectPlacement_(schedule, positions) {
   const activityById = new Map(schedule.map(activity => [activity.id, activity]));
   const segments = buildPertDirectArrowSegments_(schedule, activityById, positions);
   let blocked = 0;
