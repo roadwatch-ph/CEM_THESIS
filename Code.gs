@@ -665,8 +665,8 @@ function computeSchedule_(orderedActivities) {
       return Math.max(latestFinish, scheduleById.get(predecessorId).earlyFinish);
     }, 0);
 
-    const earlyStart = latestPredecessorEarlyFinish;
-    const earlyFinish = earlyStart + activity.duration;
+    const earlyStart = activity.predecessors.length ? latestPredecessorEarlyFinish + 1 : 1;
+    const earlyFinish = earlyStart + activity.duration - 1;
 
     scheduleById.set(activity.id, {
       id: activity.id,
@@ -696,7 +696,7 @@ function computeSchedule_(orderedActivities) {
       scheduledActivity.lateFinish = Math.min(...successors.map(successorId => scheduleById.get(successorId).lateStart));
     }
 
-    scheduledActivity.lateStart = scheduledActivity.lateFinish - scheduledActivity.duration;
+    scheduledActivity.lateStart = scheduledActivity.lateFinish - scheduledActivity.duration + 1;
     scheduledActivity.slack = scheduledActivity.lateStart - scheduledActivity.earlyStart;
     scheduledActivity.isCritical = scheduledActivity.slack === 0;
   });
@@ -741,10 +741,10 @@ function renderSchedule_(sched, schedule) {
     .setVerticalAlignment('middle');
 
   const backgrounds = schedule.map(activity => timeline.map(day => {
-    return day > activity.earlyStart && day <= activity.earlyFinish ? '#4CAF50' : null;
+    return day >= activity.earlyStart && day <= activity.earlyFinish ? '#4CAF50' : null;
   }));
   const ganttValues = schedule.map(activity => timeline.map(day => {
-    const durationLabelDay = activity.earlyStart + Math.ceil(activity.duration / 2);
+    const durationLabelDay = activity.earlyStart + Math.ceil(activity.duration / 2) - 1;
     return day === durationLabelDay ? activity.duration : '';
   }));
   const ganttFontWeights = ganttValues.map(row => row.map(value => value === '' ? 'normal' : 'bold'));
@@ -1717,7 +1717,7 @@ function buildPertArrowRoutes_(schedule, layout) {
 }
 
 function getPertArrowColor_(sourceActivity, targetActivity) {
-  return sourceActivity.isCritical && targetActivity.isCritical && sourceActivity.earlyFinish === targetActivity.earlyStart
+  return sourceActivity.isCritical && targetActivity.isCritical && sourceActivity.earlyFinish + 1 === targetActivity.earlyStart
     ? PERT_CRITICAL_ARROW_COLOR
     : PERT_ARROW_COLOR;
 }
