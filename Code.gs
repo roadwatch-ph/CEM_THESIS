@@ -3795,39 +3795,56 @@ function clearExistingSCurve_(ss, wbs) {
   const id = PropertiesService.getDocumentProperties().getProperty(key);
   const sheet = id ? ss.getSheetById(Number(id)) : null;
   if (!sheet || sheet.getSheetId() === wbs.getSheetId() || isWbsSheetName_(sheet.getName())) return;
+  removeSCurveLineImages_(sheet);
   sheet.getCharts().forEach(chart => sheet.removeChart(chart));
   clearSheet_(sheet);
 }
 
 function renderSCurve_(sheet, schedule) {
+  removeSCurveLineImages_(sheet);
   sheet.getCharts().forEach(chart => sheet.removeChart(chart));
   clearSheet_(sheet);
   if (!schedule.length) return;
 
   const days = Math.ceil(Math.max(...schedule.map(activity => activity.earlyFinish)));
   const firstRow = 4;
-  const firstDayColumn = 7;
-  const summaryRow = firstRow + schedule.length + 3;
-  ensureSheetSize_(sheet, summaryRow + days + 20, Math.max(firstDayColumn + days, 12));
+  const firstDayColumn = 5;
+  const cellWidth = 28;
+  const cellHeight = 22;
+  const plotRows = Math.max(10, schedule.length);
+  const summaryRow = firstRow + plotRows + 3;
+  ensureSheetSize_(sheet, summaryRow + days + 2, Math.max(firstDayColumn + days - 1, 8));
 
-  sheet.getRange(1, 1).setValue('Planned Cost S-Curve');
-  sheet.getRange(2, 1).setValue('Cost is distributed evenly over each activity duration.');
-  const headers = ['Activity ID', 'Description', 'Duration', 'Planned Cost', 'Early Start', 'Early Finish'];
-  for (let day = 1; day <= days; day++) headers.push(day);
-  sheet.getRange(3, 1, 1, headers.length).setValues([headers]).setFontWeight('bold');
+  sheet.getRange(1, 1, 1, 4).mergeAcross()
+    .setValue('PLANNED COST S-CURVE').setFontWeight('bold')
+    .setBackground('#1f4e79').setFontColor('#ffffff').setHorizontalAlignment('center');
+  sheet.getRange(2, 1, 1, 4).mergeAcross()
+    .setValue('Blue line: cumulative planned cost, 0% at bottom and 100% at top')
+    .setFontSize(9).setWrap(true);
+  sheet.getRange(3, 1, 1, 4).setValues([['Activity ID', 'Activity Description', 'Predecessor', 'Duration']])
+    .setFontWeight('bold');
+  sheet.getRange(1, firstDayColumn, 1, days).mergeAcross().setValue('NUMBER OF DAYS')
+    .setHorizontalAlignment('center').setFontWeight('bold');
+  sheet.getRange(3, firstDayColumn, 1, days)
+    .setValues([Array.from({ length: days }, (_, i) => i + 1)])
+    .setHorizontalAlignment('center').setFontWeight('bold');
 
-  const values = schedule.map(activity => {
-    const row = [activity.id, activity.name, activity.duration, activity.cost, activity.earlyStart, activity.earlyFinish];
-    for (let day = 1; day <= days; day++) row.push('');
-    return row;
-  });
-  sheet.getRange(firstRow, 1, values.length, headers.length).setValues(values);
-  sheet.getRange(firstRow, 4, values.length, 1).setNumberFormat('#,##0.00');
-  const bars = schedule.map(activity => Array.from({ length: days }, (_, index) => {
-    const day = index + 1;
-    return day > activity.earlyStart - 1 && day - 1 < activity.earlyFinish ? '#4CAF50' : null;
-  }));
-  sheet.getRange(firstRow, firstDayColumn, schedule.length, days).setBackgrounds(bars);
+  const rows = schedule.map(activity => [
+    activity.id, activity.name, activity.predecessors.length ? activity.predecessors.join(',') : '-', activity.duration
+  ]);
+  sheet.getRange(firstRow, 1, rows.length, 4).setValues(rows);
+  const bars = schedule.map(activity => Array.from({ length: days }, (_, i) =>
+    i + 1 >= activity.earlyStart && i < activity.earlyFinish ? '#4CAF50' : null));
+  sheet.getRange(firstRow, firstDayColumn, rows.length, days).setBackgrounds(bars);
+  sheet.getRange(3, 1, rows.length + 1, 4).setBorder(true, true, true, true, true, true);
+  sheet.getRange(1, firstDayColumn, plotRows + 3, days).setBorder(true, true, true, true, true, true);
+  sheet.setColumnWidths(firstDayColumn, days, cellWidth);
+  sheet.setRowHeights(firstRow, plotRows, cellHeight);
+  sheet.setColumnWidth(1, 100);
+  sheet.setColumnWidth(2, 240);
+  sheet.setColumnWidth(3, 120);
+  sheet.setColumnWidth(4, 90);
+  sheet.setFrozenRows(3);
 
   const total = schedule.reduce((sum, activity) => sum + activity.cost, 0);
   let cumulative = 0;
@@ -3835,8 +3852,7 @@ function renderSCurve_(sheet, schedule) {
   for (let day = 1; day <= days; day++) {
     const daily = schedule.reduce((sum, activity) => {
       const start = activity.earlyStart - 1;
-      const end = start + activity.duration;
-      const overlap = Math.max(0, Math.min(day, end) - Math.max(day - 1, start));
+      const overlap = Math.max(0, Math.min(day, start + activity.duration) - Math.max(day - 1, start));
       return sum + activity.cost * overlap / activity.duration;
     }, 0);
     cumulative += daily;
@@ -3847,21 +3863,50 @@ function renderSCurve_(sheet, schedule) {
   sheet.getRange(summaryRow + 1, 1, progress.length, 4).setValues(progress);
   sheet.getRange(summaryRow + 1, 2, progress.length, 2).setNumberFormat('#,##0.00');
   sheet.getRange(summaryRow + 1, 4, progress.length, 1).setNumberFormat('0.00%');
+  if (total > 0) {
+    drawSCurveLineOnGantt_(sheet, progress, days, plotRows, firstRow, firstDayColumn, cellWidth, cellHeight);
+  }
+}
 
-  const chart = sheet.newChart()
-    .setChartType(Charts.ChartType.LINE)
-    .addRange(sheet.getRange(summaryRow, 1, progress.length + 1, 1))
-    .addRange(sheet.getRange(summaryRow, 4, progress.length + 1, 1))
-    .setNumHeaders(1)
-    .setOption('title', 'Cumulative Planned Cost (%)')
-    .setOption('hAxis', { title: 'Day' })
-    .setOption('vAxis', { title: 'Cumulative cost', format: 'percent', viewWindow: { min: 0, max: 1 } })
-    .setPosition(summaryRow, 6, 0, 0)
-    .build();
-  sheet.insertChart(chart);
-  sheet.setFrozenRows(3);
-  sheet.autoResizeColumns(1, 6);
-  sheet.setColumnWidths(firstDayColumn, days, 28);
+function removeSCurveLineImages_(sheet) {
+  sheet.getImages().forEach(image => {
+    if (image.getAltTextTitle && image.getAltTextTitle() === 'Generated S-Curve line') image.remove();
+  });
+}
+
+function drawSCurveLineOnGantt_(sheet, progress, days, plotRows, firstRow, firstColumn, cellWidth, cellHeight) {
+  const width = days * cellWidth;
+  const height = plotRows * cellHeight;
+  const points = progress.map(row => ({
+    x: 2 + row[0] / days * Math.max(0, width - 5),
+    y: 2 + (1 - Math.max(0, Math.min(1, row[3]))) * Math.max(0, height - 5)
+  }));
+  // Small transparent images keep the line aligned with cells and within
+  // the Sheets image size limit. Each tile contains only the line.
+  for (let col = 0; col < days; col += 16) {
+    for (let row = 0; row < plotRows; row += 16) {
+      const left = col * cellWidth;
+      const top = row * cellHeight;
+      const tileWidth = Math.min(16, days - col) * cellWidth;
+      const tileHeight = Math.min(16, plotRows - row) * cellHeight;
+      const rgba = createTransparentRgbaBuffer_(tileWidth, tileHeight);
+      let visible = false;
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1];
+        const b = points[i];
+        if (b.x + 3 < left || a.x - 3 >= left + tileWidth ||
+            Math.max(a.y, b.y) + 3 < top || Math.min(a.y, b.y) - 3 >= top + tileHeight) continue;
+        drawPertPngLine_(rgba, tileWidth, tileHeight, a.x - left, a.y - top,
+          b.x - left, b.y - top, 3, { red: 20, green: 55, blue: 180 });
+        visible = true;
+      }
+      if (!visible) continue;
+      const blob = Utilities.newBlob(createPngBytes_(tileWidth, tileHeight, rgba), 'image/png', 's-curve.png');
+      sheet.insertImage(blob, firstColumn + col, firstRow + row)
+        .setAltTextTitle('Generated S-Curve line')
+        .setWidth(tileWidth).setHeight(tileHeight);
+    }
+  }
 }
 
 function orderGeneratedTabs_(ss, wbs, sched, sCurve, pert) {
