@@ -707,7 +707,7 @@ function computeSchedule_(orderedActivities) {
     if (successors.length === 0) {
       scheduledActivity.lateFinish = projectFinish;
     } else {
-      scheduledActivity.lateFinish = Math.min(...successors.map(successorId => scheduleById.get(successorId).lateStart));
+      scheduledActivity.lateFinish = Math.min(...successors.map(successorId => scheduleById.get(successorId).lateStart)) - 1;
     }
 
     scheduledActivity.lateStart = scheduledActivity.lateFinish - scheduledActivity.duration + 1;
