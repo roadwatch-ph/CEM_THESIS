@@ -915,6 +915,7 @@ function buildPertLayout_(schedule) {
   nudgePertRowsAwayFromDirectArrows_(schedule, positions);
   nudgePertRowsAwayFromDirectArrowCrossings_(schedule, positions);
   enforcePertNodeVerticalGaps_(positions);
+  optimizePertNodePlacement_(schedule, positions);
   normalizePertRowsToTop_(positions);
 
   return {
@@ -926,6 +927,72 @@ function buildPertLayout_(schedule) {
   };
 }
 
+
+// Improve the existing layout by accepting only changes that lower the
+// number of blocked connectors and crossings. Keep each node in its column.
+function optimizePertNodePlacement_(schedule, positions) {
+  if (schedule.length > 60 || schedule.length < 3) return;
+
+  const columns = new Map();
+  schedule.forEach(activity => {
+    const position = positions.get(activity.id);
+    if (!position) return;
+    const key = position.band + ':' + position.renderedLevel;
+    if (!columns.has(key)) columns.set(key, []);
+    columns.get(key).push(position);
+  });
+
+  let bestScore = scorePertNodePlacement_(schedule, positions);
+  let evaluations = 0;
+  const maxEvaluations = 250;
+  for (let pass = 0; pass < 4 && evaluations < maxEvaluations; pass++) {
+    let improved = false;
+    columns.forEach(column => {
+      if (evaluations >= maxEvaluations || column.length < 2) return;
+      column.sort((a, b) => a.rowOffset - b.rowOffset);
+      for (let index = 0; index < column.length - 1 && evaluations < maxEvaluations; index++) {
+        const first = column[index];
+        const second = column[index + 1];
+        const firstRow = first.rowOffset;
+        const secondRow = second.rowOffset;
+        first.rowOffset = secondRow;
+        second.rowOffset = firstRow;
+        const score = scorePertNodePlacement_(schedule, positions);
+        evaluations++;
+        if (score < bestScore) {
+          bestScore = score;
+          improved = true;
+        } else {
+          first.rowOffset = firstRow;
+          second.rowOffset = secondRow;
+        }
+      }
+    });
+    if (!improved) break;
+  }
+}
+
+function scorePertNodePlacement_(schedule, positions) {
+  const activityById = new Map(schedule.map(activity => [activity.id, activity]));
+  const segments = buildPertDirectArrowSegments_(schedule, activityById, positions);
+  let blocked = 0;
+  let crossings = 0;
+  let length = 0;
+  segments.forEach(segment => {
+    if (findPertNodeBlockingDirectArrow_(positions, segment.sourceId, segment.targetId, segment.start, segment.end)) blocked++;
+    length += Math.hypot(segment.end.x - segment.start.x, segment.end.y - segment.start.y);
+  });
+  for (let firstIndex = 0; firstIndex < segments.length; firstIndex++) {
+    const first = segments[firstIndex];
+    for (let secondIndex = firstIndex + 1; secondIndex < segments.length; secondIndex++) {
+      const second = segments[secondIndex];
+      if (doPertArrowSegmentsShareEndpoint_(first, second)) continue;
+      if (doPertLineSegmentsIntersect_(first.start, first.end, second.start, second.end)) crossings++;
+    }
+  }
+  // Prefer fewer obstacles first, then fewer crossings, then shorter edges.
+  return blocked * 100000000 + crossings * 100000 + length;
+}
 
 function alignPertRowsToDependencyCentres_(schedule, positions) {
   const maxLevel = schedule.reduce((maximumLevel, activity) => {
