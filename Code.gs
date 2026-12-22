@@ -357,7 +357,9 @@ function generateScheduleForWbsSheet_(ss, wbs) {
 
   renderSchedule_(sched, scheduleModel.schedule);
   renderPertDiagram_(pert, scheduleModel.schedule);
-  renderSCurve_(getOrCreateSCurveSheet_(ss, wbs), scheduleModel.schedule);
+  const sCurve = getOrCreateSCurveSheet_(ss, wbs);
+  orderGeneratedTabs_(ss, wbs, sched, sCurve, pert);
+  renderSCurve_(sCurve, scheduleModel.schedule);
 }
 
 function getWbsSheets_(ss) {
@@ -3860,4 +3862,22 @@ function renderSCurve_(sheet, schedule) {
   sheet.setFrozenRows(3);
   sheet.autoResizeColumns(1, 6);
   sheet.setColumnWidths(firstDayColumn, days, 28);
+}
+
+
+function orderGeneratedTabs_(ss, wbs, sched, sCurve, pert) {
+  const active = ss.getActiveSheet();
+  try {
+    let previous = wbs;
+    [sched, sCurve, pert].forEach(sheet => {
+      if (sheet.getIndex() !== previous.getIndex() + 1) {
+        const destination = previous.getIndex() + (sheet.getIndex() > previous.getIndex() ? 1 : 0);
+        ss.setActiveSheet(sheet);
+        ss.moveActiveSheet(destination);
+      }
+      previous = sheet;
+    });
+  } finally {
+    ss.setActiveSheet(active);
+  }
 }
