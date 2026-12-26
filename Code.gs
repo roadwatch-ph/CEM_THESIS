@@ -3881,6 +3881,13 @@ function drawSCurveLineOnGantt_(sheet, progress, days, plotRows, firstRow, first
     x: 2 + row[0] / days * Math.max(0, width - 5),
     y: 2 + (1 - Math.max(0, Math.min(1, row[3]))) * Math.max(0, height - 5)
   }));
+  const indexedBlob = createSCurveIndexedLine_(width, height, points);
+  if (indexedBlob) {
+    sheet.insertImage(indexedBlob, firstColumn, firstRow)
+      .setAltTextTitle('Generated S-Curve line')
+      .setWidth(width).setHeight(height);
+    return;
+  }
   // Use one transparent image when possible. Larger plots use overlapping
   // tiles so the stroke remains continuous at the image boundaries.
   const singleImage = width * height <= 400000 && width <= 2000 && height <= 2000;
@@ -3934,4 +3941,55 @@ function orderGeneratedTabs_(ss, wbs, sched, sCurve, pert) {
   } finally {
     ss.setActiveSheet(active);
   }
+}
+
+
+// A transparent indexed PNG uses one bit per pixel. This lets most plots
+// fit in a single Sheets image without seams between separate images.
+function createSCurveIndexedLine_(width, height, points) {
+  const stride = Math.ceil(width / 8);
+  if (width < 1 || height < 1 || width > 20000 || height > 20000 ||
+      (stride + 1) * height > 1500000) return null;
+  const pixels = new Uint8Array(stride * height);
+  function paint(x, y) {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const px = x + dx;
+        const py = y + dy;
+        if (px < 0 || px >= width || py < 0 || py >= height) continue;
+        pixels[py * stride + (px >> 3)] |= 1 << (7 - (px & 7));
+      }
+    }
+  }
+  for (let i = 1; i < points.length; i++) {
+    let x = Math.round(points[i - 1].x);
+    let y = Math.round(points[i - 1].y);
+    const endX = Math.round(points[i].x);
+    const endY = Math.round(points[i].y);
+    const dx = Math.abs(endX - x);
+    const dy = -Math.abs(endY - y);
+    const sx = x < endX ? 1 : -1;
+    const sy = y < endY ? 1 : -1;
+    let error = dx + dy;
+    while (true) {
+      paint(x, y);
+      if (x === endX && y === endY) break;
+      const twice = 2 * error;
+      if (twice >= dy) { error += dy; x += sx; }
+      if (twice <= dx) { error += dx; y += sy; }
+    }
+  }
+  const scanlines = [];
+  for (let y = 0; y < height; y++) {
+    scanlines.push(0);
+    for (let x = 0; x < stride; x++) scanlines.push(pixels[y * stride + x]);
+  }
+  const bytes = [137, 80, 78, 71, 13, 10, 26, 10].concat(
+    createPngChunk_('IHDR', uint32Bytes_(width).concat(uint32Bytes_(height), [1, 3, 0, 0, 0])),
+    createPngChunk_('PLTE', [0, 0, 0, 20, 55, 180]),
+    createPngChunk_('tRNS', [0, 255]),
+    createPngChunk_('IDAT', createZlibStoredBlock_(scanlines)),
+    createPngChunk_('IEND', [])
+  );
+  return Utilities.newBlob(toAppsScriptSignedBytes_(bytes), 'image/png', 's-curve.png');
 }
