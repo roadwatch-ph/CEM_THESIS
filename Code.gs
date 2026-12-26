@@ -3865,6 +3865,8 @@ function renderSCurve_(sheet, schedule) {
   sheet.getRange(summaryRow + 1, 4, progress.length, 1).setNumberFormat('0.00%');
   if (total > 0) {
     drawSCurveLineOnGantt_(sheet, progress, days, plotRows, firstRow, firstDayColumn, cellWidth, cellHeight);
+  } else {
+    sheet.getRange(2, 1).setValue('No S-Curve line: enter a positive Cost in WBS column E.');
   }
 }
 
@@ -3881,7 +3883,15 @@ function drawSCurveLineOnGantt_(sheet, progress, days, plotRows, firstRow, first
     x: 2 + row[0] / days * Math.max(0, width - 5),
     y: 2 + (1 - Math.max(0, Math.min(1, row[3]))) * Math.max(0, height - 5)
   }));
-  const indexedBlob = createSCurveIndexedLine_(width, height, points);
+  // Render at a bounded resolution and scale the image to the Gantt grid.
+  const scale = Math.min(1, 1600 / width, 1000 / height);
+  const rasterWidth = Math.max(1, Math.round(width * scale));
+  const rasterHeight = Math.max(1, Math.round(height * scale));
+  const rasterPoints = points.map(point => ({
+    x: point.x * (rasterWidth - 1) / Math.max(1, width - 1),
+    y: point.y * (rasterHeight - 1) / Math.max(1, height - 1)
+  }));
+  const indexedBlob = createSCurveIndexedLine_(rasterWidth, rasterHeight, rasterPoints);
   if (indexedBlob) {
     sheet.insertImage(indexedBlob, firstColumn, firstRow)
       .setAltTextTitle('Generated S-Curve line')
