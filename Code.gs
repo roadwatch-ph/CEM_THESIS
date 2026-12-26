@@ -355,11 +355,11 @@ function generateScheduleForWbsSheet_(ss, wbs) {
 
   const scheduleModel = buildScheduleModel_(activities);
 
-  renderSchedule_(sched, scheduleModel.schedule);
-  renderPertDiagram_(pert, scheduleModel.schedule);
   const sCurve = getOrCreateSCurveSheet_(ss, wbs);
   orderGeneratedTabs_(ss, wbs, sched, sCurve, pert);
+  renderSchedule_(sched, scheduleModel.schedule);
   renderSCurve_(sCurve, scheduleModel.schedule);
+  renderPertDiagram_(pert, scheduleModel.schedule);
 }
 
 function getWbsSheets_(ss) {
