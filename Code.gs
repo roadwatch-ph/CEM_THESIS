@@ -3881,28 +3881,38 @@ function drawSCurveLineOnGantt_(sheet, progress, days, plotRows, firstRow, first
     x: 2 + row[0] / days * Math.max(0, width - 5),
     y: 2 + (1 - Math.max(0, Math.min(1, row[3]))) * Math.max(0, height - 5)
   }));
-  // Small transparent images keep the line aligned with cells and within
-  // the Sheets image size limit. Each tile contains only the line.
-  for (let col = 0; col < days; col += 16) {
-    for (let row = 0; row < plotRows; row += 16) {
-      const left = col * cellWidth;
-      const top = row * cellHeight;
-      const tileWidth = Math.min(16, days - col) * cellWidth;
-      const tileHeight = Math.min(16, plotRows - row) * cellHeight;
+  // Use one transparent image when possible. Larger plots use overlapping
+  // tiles so the stroke remains continuous at the image boundaries.
+  const singleImage = width * height <= 400000 && width <= 2000 && height <= 2000;
+  const columnStep = singleImage ? days : 16;
+  const rowStep = singleImage ? plotRows : 16;
+  const overlap = 3;
+  for (let col = 0; col < days; col += columnStep) {
+    for (let row = 0; row < plotRows; row += rowStep) {
+      const left = Math.max(0, col * cellWidth - overlap);
+      const top = Math.max(0, row * cellHeight - overlap);
+      const right = Math.min(width, Math.min(days, col + columnStep) * cellWidth + overlap);
+      const bottom = Math.min(height, Math.min(plotRows, row + rowStep) * cellHeight + overlap);
+      const tileWidth = right - left;
+      const tileHeight = bottom - top;
       const rgba = createTransparentRgbaBuffer_(tileWidth, tileHeight);
       let visible = false;
       for (let i = 1; i < points.length; i++) {
         const a = points[i - 1];
         const b = points[i];
-        if (b.x + 3 < left || a.x - 3 >= left + tileWidth ||
-            Math.max(a.y, b.y) + 3 < top || Math.min(a.y, b.y) - 3 >= top + tileHeight) continue;
+        if (b.x + 3 < left || a.x - 3 >= right ||
+            Math.max(a.y, b.y) + 3 < top || Math.min(a.y, b.y) - 3 >= bottom) continue;
         drawPertPngLine_(rgba, tileWidth, tileHeight, a.x - left, a.y - top,
           b.x - left, b.y - top, 3, { red: 20, green: 55, blue: 180 });
         visible = true;
       }
       if (!visible) continue;
       const blob = Utilities.newBlob(createPngBytes_(tileWidth, tileHeight, rgba), 'image/png', 's-curve.png');
-      sheet.insertImage(blob, firstColumn + col, firstRow + row)
+      const anchorColumn = firstColumn + col - (col > 0 ? 1 : 0);
+      const anchorRow = firstRow + row - (row > 0 ? 1 : 0);
+      const xOffset = col > 0 ? cellWidth - overlap : 0;
+      const yOffset = row > 0 ? cellHeight - overlap : 0;
+      sheet.insertImage(blob, anchorColumn, anchorRow, xOffset, yOffset)
         .setAltTextTitle('Generated S-Curve line')
         .setWidth(tileWidth).setHeight(tileHeight);
     }
